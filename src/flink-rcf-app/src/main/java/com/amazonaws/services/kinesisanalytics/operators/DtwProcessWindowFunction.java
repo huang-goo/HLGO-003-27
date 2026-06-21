@@ -4,6 +4,7 @@ package com.amazonaws.services.kinesisanalytics.operators;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import org.apache.flink.streaming.api.functions.windowing.ProcessAllWindowFunction;
@@ -15,99 +16,247 @@ import com.amazonaws.services.timestreamwrite.model.MeasureValueType;
 
 import smile.math.distance.DynamicTimeWarping;
 
-/**
- * EXPERIMENTAL - DO NOT USE...
- *
- */
 @SuppressWarnings({ "serial" })
 public class DtwProcessWindowFunction
 		extends ProcessAllWindowFunction<List<TimestreamPoint>, List<TimestreamPoint>, GlobalWindow> {
 
+	private static final int DTW_WARPING_WINDOW = 50;
+	private static final String DEFAULT_FACTORY = "test-factory-1";
+	private static final String SOURCE_STREAM_NAME = "anomaly_score_stream_11";
+
+	private final DtwTemplateLibrary templateLibrary;
+
+	public DtwProcessWindowFunction() {
+		this(DtwTemplateLibrary.createDefaultLibrary());
+	}
+
+	public DtwProcessWindowFunction(DtwTemplateLibrary templateLibrary) {
+		this.templateLibrary = templateLibrary;
+	}
+
+	public DtwTemplateLibrary getTemplateLibrary() {
+		return templateLibrary;
+	}
+
 	@Override
 	public void process(Context context, Iterable<List<TimestreamPoint>> input, Collector<List<TimestreamPoint>> out) {
 
+		final long processingStartTimeNs = System.nanoTime();
+		final long processingStartTimeMs = Instant.now().toEpochMilli();
+
 		int count = 0;
 		String fault = "";
-		List<TimestreamPoint> export = new ArrayList<TimestreamPoint>();
-		
-		double[] searchPattern = {
-				0.7040141091215001,0.6986247439929214,0.6910280719682845,0.6836515113209616,0.6795342972463301,0.6793496716418141,
-				0.677292638624667,0.6729096253128604,0.6672123036743932,0.9779914111706774,0.9709178121582116,0.963332807633374,0.9468070130187256,0.9446490093398607,
-				0.6322236919874338,0.628714416680979,0.6222940182022347,0.6193561184705721,0.6164140754176768,0.6406231171483108,0.6316669188165446,0.6312627111899409,
-				0.6272119769966014,0.623294468072588,0.5905761952220517,0.5882927679533119,0.5866344864272471,2.279706207106509,2.2384411018267163,2.2125795134918795,
-				2.1986788206062426,1.9444254290084246,1.9139489734513828,1.8330106784033895,1.825171662729677,1.7942810899254615,2.0503474374582957,2.0420950242080225,
-				1.9765022089256994,1.935375193618234,1.8708692979951929,1.620552604422511,1.562373580522418,1.5659942181428212,1.5310398018575648,1.4859363383355444,
-				1.9139701278187784,1.8883768085761867,1.8167946605216483,1.776168669341124,1.7388704443072234,3.6772731981790168,3.654641660726083,3.522968371709981,
-				3.3953109387866336,3.346826858792759,2.4286253500175037,2.3032232323782575,2.2258684149351082,2.2058541401346954,2.155041704608537,2.0102964884869614,
-				2.011465606983392,1.9835541749876322,1.8880059383541976,1.8190025933671206,1.9452764445215605,1.8805354698650254,1.8447695180550547,1.8052657841259192,
-				1.7461568816521151,1.366237715947169,1.358403140534707,1.3526199632692368,1.3174138879446176,1.315255149369576,1.5650209651553542,1.539570938551748,
-				1.503281852689014,1.4562544839946292,1.4376643312902226,1.3192026974397428,1.2972368987162932,1.287718173003625,1.2719879162987886,1.2616503446199125,
-				1.393818483930722,1.37185186368572,1.331380425407335,1.3047604362075873,1.2982539678387526,2.1850989596824473,2.098911993907868,2.060424470405077,
-				1.99333931856798,2.0008348407967347,2.3163138086481982,2.1681280720361618,2.0330102179925493,1.99050596122332,1.9214368461479217,1.8915441872962484,
-				1.854595905635969,1.8035821934580327,1.7715616179709786,1.7355275043226788,1.0388394131073515,1.0502359971308897,1.0160640466250093,0.9898254035959126,
-				0.9809559067058984,1.1623120870145258,1.135936799189388,1.1218041595761652,1.1134362548489083,1.0793636535994167,1.1992291806243407,1.1935124344875419,
-				1.170242992037581,1.1436730259467836,1.1327825190356682,1.036706929597428,1.0193237347233195,1.0122452069736616,1.0096512529220985,1.0058172594695334,
-				1.2599275652006816,1.2405928514671671,1.2249422295790382,1.240398688126779,1.2212277676867584,1.1172018622205522,1.1070330625442097,1.0970251798835073,
-				1.0911345951143687,1.0796240379682878,1.3260679190891866,1.282755700088711,1.253431436901967,1.2388028095759902,1.2138362995243244,1.1535403159012738,
-				1.1372212088104467,1.1267096432843626,1.1112313455746048,1.1037415588700725,1.8686122319670782,1.7950214912022648,1.7427082315287512,1.6948933157989676,
-				1.6736044545213928,1.6304948699438986,1.6005379728650688,1.5619014548719263,1.5277258838455048,1.492223126675111,1.5696044665044382,1.5577289683919435,
-				1.5257459785826566,1.4845082216632457,1.4416422630700358,1.143927705623371,1.1152552946868777,1.0981262549128947,1.0761358847356304,1.0743758323456405
-		};
-		System.out.println("Search pattern val length: "+searchPattern.length);
-		
-		ArrayList<Double> stream11measuresArr = new ArrayList<Double>();
+		List<TimestreamPoint> export = new ArrayList<>();
+		ArrayList<Double> stream11measuresArr = new ArrayList<>();
 
 		for (List<TimestreamPoint> in : input) {
-			
-			// System.out.println("##########Hello "+in.size());
 			for (TimestreamPoint inner : in) {
-				// System.out.println("#################Hello "+inner.getMeasureName());
-				if (inner.getMeasureName().equals("anomaly_score_stream_11")) {
+				if (SOURCE_STREAM_NAME.equals(inner.getMeasureName())) {
 					stream11measuresArr.add(Double.parseDouble(inner.getMeasureValue()));
 				}
-				if (inner.getMeasureName().equals("faultNumber")) {
+				if ("faultNumber".equals(inner.getMeasureName())) {
 					fault = inner.getMeasureValue();
 				}
 			}
 		}
-		
-		
-		System.out.println("Stream11-measure count in window: "+stream11measuresArr.size());
+
+		System.out.println("[DtwProcessWindowFunction] Stream11-measure count in window: " + stream11measuresArr.size()
+				+ ", Template library version: " + templateLibrary.getLibraryVersion() + ", Template count: "
+				+ templateLibrary.getTemplateCount());
+
 		double[] stream11measures = new double[stream11measuresArr.size()];
-		for (double val  : stream11measuresArr) {
+		for (double val : stream11measuresArr) {
 			stream11measures[count] = val;
 			count++;
 		}
-		
-		// add matcher info & fan out...
-		double d = 0.0;
-		if (stream11measures.length>=searchPattern.length) d = DynamicTimeWarping.d(searchPattern,  stream11measures, 50);
-		
-		
-		Double fault18Distance = 0.0;
-		if (d>0.0 && d<10000000.0) fault18Distance = 1/d*100;
-		else fault18Distance = 0.0;
-		
-		
-			//create new TimestreamPoint with Fault15-likelyness val
-			TimestreamPoint p = new TimestreamPoint();
-			p.setMeasureName("fault18_likeliness");
-			p.setMeasureValue(String.valueOf(fault18Distance));
-			p.setMeasureValueType(MeasureValueType.DOUBLE);
-			p.setTime(Instant.now().toEpochMilli());
-			p.setTimeUnit("MILLISECONDS");
-			p.addDimension("factory", "test-factory-1");
 
-			
-			
-			export.add(p);
-			out.collect(export);
-		
-		
-		System.out.println("Fault: "+fault);
-		System.out.println("Distance: "+fault18Distance);
-		System.out.println("raw Distance: "+d);
+		final int streamLength = stream11measures.length;
+		List<DtwMatchResult> matchResults = runMultiTemplateMatching(stream11measures, processingStartTimeMs);
+		Collections.sort(matchResults);
 
+		List<DtwMatchResult> rankedResults = assignRanks(matchResults);
+
+		emitLikelinessMetrics(rankedResults, export, processingStartTimeMs);
+		emitRankingMetrics(rankedResults, export, processingStartTimeMs);
+		emitInterpretationMetrics(rankedResults, export, processingStartTimeMs);
+
+		final long processingEndTimeNs = System.nanoTime();
+		final long processingDurationNs = processingEndTimeNs - processingStartTimeNs;
+		final double processingDurationMs = processingDurationNs / 1_000_000.0;
+
+		emitPerformanceMetrics(processingDurationMs, streamLength, rankedResults, export, processingStartTimeMs);
+		emitLibraryMetadataMetrics(export, processingStartTimeMs);
+
+		out.collect(export);
+
+		System.out.println("[DtwProcessWindowFunction] FaultLabel: " + fault + ", StreamLength: " + streamLength
+				+ ", ProcessingTime_ms: " + String.format("%.3f", processingDurationMs));
+		for (DtwMatchResult r : rankedResults) {
+			System.out.println("  -> Rank#" + r.getRank() + " " + r.getMatchInterpretation());
+		}
 	}
 
+	private List<DtwMatchResult> runMultiTemplateMatching(double[] streamMeasures, long matchTimestamp) {
+		List<DtwTemplate> templates = templateLibrary.getTemplates();
+		List<DtwMatchResult> results = new ArrayList<>(templates.size());
+
+		for (DtwTemplate tpl : templates) {
+			double rawDistance = 0.0;
+			double[] pattern = tpl.getPattern();
+			if (streamMeasures.length >= pattern.length) {
+				rawDistance = DynamicTimeWarping.d(pattern, streamMeasures, DTW_WARPING_WINDOW);
+			}
+
+			double likelinessScore = 0.0;
+			if (rawDistance > 0.0 && rawDistance < tpl.getDistanceThreshold()) {
+				likelinessScore = 1.0 / rawDistance * 100.0;
+			}
+
+			results.add(new DtwMatchResult(tpl.getTemplateId(), tpl.getTemplateName(), tpl.getFaultType(), rawDistance,
+					likelinessScore, 0, tpl.getDistanceThreshold(), tpl.getLikelinessThreshold(), tpl.getVersion(),
+					matchTimestamp));
+		}
+
+		return results;
+	}
+
+	private List<DtwMatchResult> assignRanks(List<DtwMatchResult> sortedResults) {
+		List<DtwMatchResult> ranked = new ArrayList<>(sortedResults.size());
+		int rank = 1;
+		for (DtwMatchResult r : sortedResults) {
+			ranked.add(new DtwMatchResult(r.getTemplateId(), r.getTemplateName(), r.getFaultType(), r.getRawDistance(),
+					r.getLikelinessScore(), rank, r.getDistanceThreshold(), r.getLikelinessThreshold(),
+					r.getTemplateVersion(), r.getMatchTimestamp()));
+			rank++;
+		}
+		return ranked;
+	}
+
+	private void emitLikelinessMetrics(List<DtwMatchResult> rankedResults, List<TimestreamPoint> export,
+			long timestampMs) {
+		for (DtwMatchResult result : rankedResults) {
+			String metricName = "fault_likeliness_" + result.getTemplateId();
+			TimestreamPoint p = buildMetricPoint(metricName, String.valueOf(result.getLikelinessScore()),
+					MeasureValueType.DOUBLE, timestampMs);
+			p.addDimension("template_id", result.getTemplateId());
+			p.addDimension("template_name", result.getTemplateName());
+			p.addDimension("fault_type", result.getFaultType());
+			p.addDimension("template_version", String.valueOf(result.getTemplateVersion()));
+			p.addDimension("rank", String.valueOf(result.getRank()));
+			export.add(p);
+
+			String rawDistName = "dtw_raw_distance_" + result.getTemplateId();
+			TimestreamPoint dp = buildMetricPoint(rawDistName, String.valueOf(result.getRawDistance()),
+					MeasureValueType.DOUBLE, timestampMs);
+			dp.addDimension("template_id", result.getTemplateId());
+			dp.addDimension("template_name", result.getTemplateName());
+			dp.addDimension("fault_type", result.getFaultType());
+			dp.addDimension("template_version", String.valueOf(result.getTemplateVersion()));
+			export.add(dp);
+		}
+	}
+
+	private void emitRankingMetrics(List<DtwMatchResult> rankedResults, List<TimestreamPoint> export,
+			long timestampMs) {
+		if (rankedResults.isEmpty())
+			return;
+
+		DtwMatchResult topMatch = rankedResults.get(0);
+
+		TimestreamPoint topRankId = buildMetricPoint("dtw_top_match_template_id", topMatch.getTemplateId(),
+				MeasureValueType.VARCHAR, timestampMs);
+		topRankId.addDimension("top_template_name", topMatch.getTemplateName());
+		topRankId.addDimension("top_fault_type", topMatch.getFaultType());
+		topRankId.addDimension("threshold_breached", String.valueOf(topMatch.isThresholdBreached()));
+		export.add(topRankId);
+
+		TimestreamPoint topRankScore = buildMetricPoint("dtw_top_match_score",
+				String.valueOf(topMatch.getLikelinessScore()), MeasureValueType.DOUBLE, timestampMs);
+		topRankScore.addDimension("template_id", topMatch.getTemplateId());
+		topRankScore.addDimension("template_name", topMatch.getTemplateName());
+		export.add(topRankScore);
+
+		int breachCount = 0;
+		for (DtwMatchResult r : rankedResults) {
+			if (r.isThresholdBreached())
+				breachCount++;
+		}
+		TimestreamPoint breachCountPt = buildMetricPoint("dtw_threshold_breach_count", String.valueOf(breachCount),
+				MeasureValueType.BIGINT, timestampMs);
+		export.add(breachCountPt);
+
+		if (topMatch.isThresholdBreached()) {
+			TimestreamPoint alertPt = buildMetricPoint(
+					"dtw_alert_" + topMatch.getFaultType() + "_" + topMatch.getTemplateId(),
+					String.valueOf(topMatch.getLikelinessScore()), MeasureValueType.DOUBLE, timestampMs);
+			alertPt.addDimension("template_id", topMatch.getTemplateId());
+			alertPt.addDimension("template_name", topMatch.getTemplateName());
+			alertPt.addDimension("fault_type", topMatch.getFaultType());
+			alertPt.addDimension("alert_level", topMatch.getLikelinessScore() > 50.0 ? "CRITICAL"
+					: topMatch.getLikelinessScore() > 20.0 ? "WARNING" : "INFO");
+			export.add(alertPt);
+		}
+	}
+
+	private void emitInterpretationMetrics(List<DtwMatchResult> rankedResults, List<TimestreamPoint> export,
+			long timestampMs) {
+		for (DtwMatchResult result : rankedResults) {
+			String metricName = "dtw_match_interpretation_" + result.getTemplateId();
+			TimestreamPoint p = buildMetricPoint(metricName, result.getMatchInterpretation(),
+					MeasureValueType.VARCHAR, timestampMs);
+			p.addDimension("template_id", result.getTemplateId());
+			p.addDimension("template_name", result.getTemplateName());
+			p.addDimension("fault_type", result.getFaultType());
+			p.addDimension("rank", String.valueOf(result.getRank()));
+			p.addDimension("threshold_breached", String.valueOf(result.isThresholdBreached()));
+			export.add(p);
+		}
+	}
+
+	private void emitPerformanceMetrics(double processingDurationMs, int streamLength,
+			List<DtwMatchResult> rankedResults, List<TimestreamPoint> export, long timestampMs) {
+
+		TimestreamPoint procTime = buildMetricPoint("dtw_processing_duration_ms",
+				String.valueOf(processingDurationMs), MeasureValueType.DOUBLE, timestampMs);
+		procTime.addDimension("template_count", String.valueOf(templateLibrary.getTemplateCount()));
+		procTime.addDimension("stream_length", String.valueOf(streamLength));
+		export.add(procTime);
+
+		TimestreamPoint streamLenPt = buildMetricPoint("dtw_input_stream_length", String.valueOf(streamLength),
+				MeasureValueType.BIGINT, timestampMs);
+		export.add(streamLenPt);
+
+		TimestreamPoint tplCountPt = buildMetricPoint("dtw_template_count",
+				String.valueOf(templateLibrary.getTemplateCount()), MeasureValueType.BIGINT, timestampMs);
+		export.add(tplCountPt);
+
+		long avgMatchNs = rankedResults.isEmpty() ? 0L
+				: (long) ((processingDurationMs * 1_000_000.0) / rankedResults.size());
+		TimestreamPoint avgMatchPt = buildMetricPoint("dtw_avg_match_per_template_ns", String.valueOf(avgMatchNs),
+				MeasureValueType.BIGINT, timestampMs);
+		avgMatchPt.addDimension("template_count", String.valueOf(templateLibrary.getTemplateCount()));
+		export.add(avgMatchPt);
+	}
+
+	private void emitLibraryMetadataMetrics(List<TimestreamPoint> export, long timestampMs) {
+		TimestreamPoint libVer = buildMetricPoint("dtw_library_version", templateLibrary.getLibraryVersion(),
+				MeasureValueType.VARCHAR, timestampMs);
+		export.add(libVer);
+
+		TimestreamPoint lastUpdate = buildMetricPoint("dtw_library_last_update_ms",
+				String.valueOf(templateLibrary.getLastUpdateTime()), MeasureValueType.BIGINT, timestampMs);
+		export.add(lastUpdate);
+	}
+
+	private TimestreamPoint buildMetricPoint(String measureName, String measureValue,
+			MeasureValueType measureValueType, long timestampMs) {
+		TimestreamPoint p = new TimestreamPoint();
+		p.setMeasureName(measureName);
+		p.setMeasureValue(measureValue);
+		p.setMeasureValueType(measureValueType);
+		p.setTime(timestampMs);
+		p.setTimeUnit("MILLISECONDS");
+		p.addDimension("factory", DEFAULT_FACTORY);
+		return p;
+	}
 }
